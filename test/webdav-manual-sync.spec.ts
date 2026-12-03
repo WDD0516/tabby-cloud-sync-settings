@@ -199,16 +199,18 @@ describe('WebDAV manual push & pull sync', () => {
         }
     })
 
-    test('CloudSyncToolbarProvider updates submenu dynamically as WebDAV config changes', async () => {
+    test('CloudSyncToolbarProvider wires click handler and updates menu items dynamically', async () => {
         const { dir, platform, config, app } = createTempEnv()
         try {
+            const popupContextMenu = jest.fn()
+            platform.popupContextMenu = popupContextMenu
+
             const actions = new CloudSyncActions(app, config, platform)
             const provider = new CloudSyncToolbarProvider(actions)
             const [button] = provider.provide()
 
-            expect(button.click).toBeUndefined()
-            const unconfiguredMenu = await button.submenu()
-            expect(unconfiguredMenu.map(i => i.title)).toEqual(['Set up WebDAV Sync'])
+            expect(typeof button.click).toBe('function')
+            expect(actions.getToolbarMenuItems().map(i => i.label)).toEqual(['Set up WebDAV Sync'])
 
             await SettingsHelper.saveSettingsToFile(platform, {
                 host: 'https://dav.example.com',
@@ -218,12 +220,17 @@ describe('WebDAV manual push & pull sync', () => {
                 location: '/',
             })
 
-            const configuredMenu = await button.submenu()
-            expect(configuredMenu.map(i => i.title)).toEqual([
+            const configuredLabels = actions.getToolbarMenuItems()
+                .filter(i => i.type !== 'separator')
+                .map(i => i.label)
+            expect(configuredLabels).toEqual([
                 CloudSyncLang.trans('buttons.push_to_cloud'),
                 CloudSyncLang.trans('buttons.pull_from_cloud'),
                 'Open WebDAV Sync Settings',
             ])
+
+            button.click()
+            expect(popupContextMenu).toHaveBeenCalledTimes(1)
         } finally {
             fs.rmSync(dir, { recursive: true, force: true })
         }

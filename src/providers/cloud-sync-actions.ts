@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core'
 import { AppService, ConfigService, PlatformService } from 'terminus-core'
 import PluginToast from '../services/toast'
+import ToolbarMenu, { ToolbarMenuItem } from '../services/toolbar-menu'
 import CloudSyncLang from '../data/lang'
 import CloudSyncSettingsData from '../data/setting-items'
 import SettingsHelper from '../utils/settings-helper'
@@ -138,6 +139,56 @@ export class CloudSyncActions {
         } finally {
             this.hideLoaderIndicator()
         }
+    }
+
+    getToolbarMenuItems (): ToolbarMenuItem[] {
+        const status = this.status
+        const settingsItem: ToolbarMenuItem = {
+            label: status === 'unconfigured' ? 'Set up WebDAV Sync' : 'Open WebDAV Sync Settings',
+            icon: 'fas fa-fw fa-cog',
+            click: () => this.openSettings(),
+        }
+
+        if (status === 'unconfigured' || status === 'conflict') {
+            return [settingsItem]
+        }
+
+        const busy = status === 'syncing'
+        return [
+            {
+                label: CloudSyncLang.trans('buttons.push_to_cloud'),
+                icon: 'fas fa-fw fa-cloud-upload-alt',
+                disabled: busy,
+                click: () => { this.pushToCloud() },
+            },
+            {
+                label: CloudSyncLang.trans('buttons.pull_from_cloud'),
+                icon: 'fas fa-fw fa-cloud-download-alt',
+                disabled: busy,
+                click: () => { this.pullFromCloud() },
+            },
+            { type: 'separator' },
+            settingsItem,
+        ]
+    }
+
+    showToolbarMenu (anchorSelector?: string): void {
+        const items = this.getToolbarMenuItems()
+        if (typeof document !== 'undefined') {
+            ToolbarMenu.toggle(items, anchorSelector)
+            return
+        }
+
+        // Fallback for non-DOM environments.
+        if (typeof this.platform?.popupContextMenu === 'function') {
+            this.platform.popupContextMenu(items.map(item => (
+                item.type === 'separator'
+                    ? { type: 'separator' as const }
+                    : { label: item.label, enabled: !item.disabled, click: item.click }
+            )))
+            return
+        }
+        this.openSettings()
     }
 
     openSettings (): void {
