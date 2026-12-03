@@ -62,30 +62,60 @@
 
     .row.mt-3(*ngIf='!isSettingSaved')
         .col-md-12.col-sm-12.pl-0(*ngIf='!isCheckLoginSuccess')
-            button.btn.btn-primary.flex-shrink-0.ml-3.mb-2((click)='!isFormProcessing ? testConnection() : null')
-                i.fas.fa-fw.fa-plug.mr-2
-                span(*ngIf='!isFormProcessing', [textContent]='translate.trans("buttons.test_connection")')
-                span.spinner-border.spinner-border-sm(*ngIf='isFormProcessing')
-                span(*ngIf='isFormProcessing', [textContent]='translate.trans("buttons.processing")')
+            button.btn.btn-primary.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='isFormProcessing',
+                (click)='testConnection()',
+            )
+                i.fas.fa-fw.fa-plug.mr-2(*ngIf='!isFormProcessing')
+                span.spinner-border.spinner-border-sm.mr-2(*ngIf='isFormProcessing')
+                span([textContent]='translate.trans(isFormProcessing ? "buttons.processing" : "buttons.test_connection")')
 
         .col-md-12.col-sm-12.pl-0(*ngIf='isCheckLoginSuccess')
-            button.btn.btn-warning.flex-shrink-0.ml-3.mb-2((click)='saveSettings()')
+            button.btn.btn-primary.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='isFormProcessing',
+                (click)='saveSettings()',
+            )
                 i.fas.fa-fw.fa-save.mr-2
                 span([textContent]='translate.trans("buttons.save_settings")')
 
-            button.btn.btn-warning.flex-shrink-0.ml-3.mb-2((click)='uploadLocalSettings()')
-                i.fas.fa-fw.fa-cloud-upload.mr-2
-                span([textContent]='translate.trans("buttons.upload_settings")')
-
-            button.btn.btn-danger.flex-shrink-0.ml-3.mb-2((click)='cancelSaveSettings()')
+            button.btn.btn-secondary.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='isFormProcessing',
+                (click)='cancelSaveSettings()',
+            )
                 i.fas.fa-fw.fa-times-circle.mr-2
                 span([textContent]='translate.trans("buttons.cancel")')
 
     .row.mt-3(*ngIf='isSettingSaved')
-        .col-md-12(*ngIf='isSyncingProgress')
-            span.spinner-border.spinner-border-sm.mr-2
-            span([textContent]='translate.trans("buttons.cloud_syncing_progress")')
+        .col-md-12.mb-2
+            .title([textContent]='translate.trans("webdav.manual_actions_title")')
+            .text-muted.small([textContent]='translate.trans("webdav.manual_actions_hint")')
 
-        button.btn.btn-danger.flex-shrink-0.ml-3.mb-2(*ngIf='!isSyncingProgress', (click)='removeSavedSettings()')
-            i.fas.fa-fw.fa-times-circle.mr-2
-            span([textContent]='translate.trans("buttons.remove_saved_setting")')
+        .col-md-12.pl-0
+            button.btn.btn-primary.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='activeAction !== null',
+                (click)='pushToCloud()',
+            )
+                i.fas.fa-fw.fa-cloud-upload-alt.mr-2(*ngIf='activeAction !== "push"')
+                span.spinner-border.spinner-border-sm.mr-2(*ngIf='activeAction === "push"')
+                span([textContent]='translate.trans(activeAction === "push" ? "buttons.pushing_progress" : "buttons.push_to_cloud")')
+
+            button.btn.btn-info.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='activeAction !== null',
+                (click)='pullFromCloud()',
+            )
+                i.fas.fa-fw.fa-cloud-download-alt.mr-2(*ngIf='activeAction !== "pull"')
+                span.spinner-border.spinner-border-sm.mr-2(*ngIf='activeAction === "pull"')
+                span([textContent]='translate.trans(activeAction === "pull" ? "buttons.pulling_progress" : "buttons.pull_from_cloud")')
+
+            button.btn.btn-danger.flex-shrink-0.ml-3.mb-2(
+                type='button',
+                [disabled]='activeAction !== null',
+                (click)='removeSavedSettings()',
+            )
+                i.fas.fa-fw.fa-times-circle.mr-2
+                span([textContent]='translate.trans("buttons.remove_saved_setting")')

@@ -3,42 +3,17 @@ import CloudSyncSettingsData from '../data/setting-items'
 import PluginToast from '../services/toast'
 import WebDav from './cloud-components/WebDav'
 import CloudSyncLang from '../data/lang'
-import AmazonS3 from './cloud-components/AmazonS3'
-import FTP from './cloud-components/FTP'
-import Gists from './cloud-components/gists/gists'
-import DropboxSync from './cloud-components/Dropbox'
-import { StoredSettings } from '../interface'
-import { EventEmitter } from '@angular/core'
+import { StoredSettings, SyncResult, WebDavParams } from '../interface'
 import Logger from './Logger'
 import SyncLock from './sync-lock'
 import SyncState, { resolveBaselineKey } from './sync-state'
-import { getLocalConfigHash } from './config-hash'
 import SettingsSecret from './settings-secret'
 import { decryptPayload, encryptV1, encryptV2, isV2Payload } from './settings-crypto'
 
 const fs = require('fs')
 const path = require('path')
-const CryptoJS = require('crypto-js')
 
 export class SettingsHelperClass {
-    /**
-     * Maps a stored provider identifier to the adapter instance that knows how
-     * to talk to that cloud service.
-     */
-    private adapterHandler = {
-        [CloudSyncSettingsData.values.WEBDAV]: WebDav,
-        [CloudSyncSettingsData.values.S3]: AmazonS3,
-        [CloudSyncSettingsData.values.WASABI]: AmazonS3,
-        [CloudSyncSettingsData.values.DIGITAL_OCEAN]: AmazonS3,
-        [CloudSyncSettingsData.values.BLACKBLAZE]: AmazonS3,
-        [CloudSyncSettingsData.values.S3_COMPATIBLE]: AmazonS3,
-        [CloudSyncSettingsData.values.FTP]: FTP,
-        [CloudSyncSettingsData.values.GIST]: Gists,
-        [CloudSyncSettingsData.values.DROPBOX]: DropboxSync,
-    }
-
-
-
     /**
      * Absolute path of the encrypted plugin settings file (stored next to the
      * Tabby config directory).
@@ -60,9 +35,7 @@ export class SettingsHelperClass {
 
     /**
      * Promise wrapper around `fs.writeFile` that resolves to `true` on success
-     * and `false` on failure. Centralising this fixes the historical bug where
-     * the write callback rejected without returning, so `resolve(true)` still
-     * ran after an error.
+     * and `false` on failure.
      */
     private writeFileAsync (filePath: string, content: string): Promise<boolean> {
         return new Promise<boolean>((resolve) => {
@@ -85,30 +58,21 @@ export class SettingsHelperClass {
     }
 
     /**
-     * Persist the provider configuration to disk. Existing enable/loader/
-     * interval preferences are preserved when a settings file already exists.
+     * Persist the WebDAV configuration to disk. Existing loader preferences are
+     * preserved when a settings file already exists.
      */
-    // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-    async saveSettingsToFile (platform: PlatformService, adapter: string, params: any): Promise<boolean> {
+    async saveSettingsToFile (platform: PlatformService, params: WebDavParams): Promise<boolean> {
         const filePath = this.getStoredSettingsPath(platform)
         const settingsArr: StoredSettings = {
-            adapter: adapter,
-            enabled: true,
+            adapter: CloudSyncSettingsData.values.WEBDAV,
             showLoader: true,
-            interval_insync: CloudSyncSettingsData.defaultSyncInterval,
-            configs: params,
+            configs: { ...params },
         }
 
         if (fs.existsSync(filePath)) {
             const savedConfigs = this.readConfigFile(platform)
             if (savedConfigs) {
-                settingsArr.enabled = savedConfigs.enabled
-                settingsArr.showLoader = savedConfigs.showLoader
-                settingsArr.interval_insync = savedConfigs.interval_insync
-
-                // Pointing the plugin at a different provider (or a different
-                // gist flavour on the same one) invalidates the recorded
-                // baseline, so force the next cycle to re-establish it.
+                settingsArr.showLoader = savedConfigs.showLoader !== false
                 if (resolveBaselineKey(savedConfigs) !== resolveBaselineKey(settingsArr)) {
                     SyncState.clearAdapter(platform, savedConfigs.adapter)
                 }
@@ -119,97 +83,47 @@ export class SettingsHelperClass {
     }
 
     /**
-     * Encrypt the current local Tabby config and write it to the temporary
-     * upload file used by the FTP adapter.
+     * Manually push the local Tabby config to WebDAV under the shared SyncLock.
      */
-    async generateEncryptedTabbyFileForUpload (platform: PlatformService): Promise<boolean> {
-        const filePath = path.dirname(platform.getConfigPath()) + CloudSyncSettingsData.tabbyLocalEncryptedFile
-        try {
-            const tabbyConfig = this.readTabbyConfigFile(platform, true, true)
-            return await this.writeFileAsync(filePath, tabbyConfig)
-        } catch (e) {
-            return false
-        }
-    }
-
-    /**
-     * Run the two-way sync for the currently configured adapter.
-     *
-     * Wrapped in the shared {@link SyncLock} so the periodic loop, the
-     * config-change listener and the settings UI can never overlap. When the
-     * lock is unavailable the call reports failure with an explanatory message
-     * instead of silently doing nothing.
-     *
-     * @param firstInit When `true` the adapter prompts the user to choose the
-     *  initial sync direction (cloud → local or local → cloud).
-     * @returns `{ result, message }` describing whether the sync succeeded.
-     */
-    async syncWithCloud (config: ConfigService, platform: PlatformService, firstInit = false, emitter: EventEmitter<any> = null): Promise<any> {
+    async pushLocalSettingsToCloud (platform: PlatformService): Promise<SyncResult> {
         const savedConfigs = this.readConfigFile(platform)
+        if (!savedConfigs || savedConfigs.adapter !== CloudSyncSettingsData.values.WEBDAV) {
+            return { result: false, message: CloudSyncLang.trans('sync.error_invalid_setting_2') }
+        }
+
         const logger = new Logger(platform)
-
-        if (!savedConfigs || !savedConfigs.enabled) {
-            logger.log('Sync disabled or config missing. Skipping...')
-            return { result: false, message: '' }
-        }
-
-        const adapter = this.adapterHandler[savedConfigs.adapter]
-        if (!adapter) {
-            logger.log('No adapter found for provider: ' + savedConfigs.adapter, 'error')
-            return { result: false, message: '' }
-        }
-
-        if (CloudSyncSettingsData.isCloudStorageS3Compatibility(savedConfigs.adapter)) {
-            AmazonS3.setProvider(savedConfigs.adapter)
-        }
-
-        return SyncLock.runExclusive('syncWithCloud', async () => {
+        return SyncLock.runExclusive('pushLocalSettingsToCloud', async () => {
             try {
-                return await adapter.sync(config, platform, savedConfigs.configs, firstInit, emitter)
-            } catch (e) {
-                logger.log('Sync failed: ' + e.toString(), 'error')
-                PluginToast.error(e.toString())
-                return { result: false, message: e.toString() }
+                return await WebDav.pushLocalSettingsToCloud(platform)
+            } catch (err) {
+                logger.log('Manual push failed: ' + err.toString(), 'error')
+                return { result: false, message: err?.message || err.toString() }
             }
-        }, { result: false, message: 'A sync is already in progress.' })
+        }, { result: false, message: 'A sync operation is already in progress.' })
     }
 
     /**
-     * Force-push the local Tabby config to the cloud using the saved adapter.
-     *
-     * Shares the same lock as {@link syncWithCloud}; when a cycle is already
-     * running the push is skipped rather than racing it.
+     * Manually pull the Tabby config from WebDAV under the shared SyncLock.
      */
-    async syncLocalSettingsToCloud (platform: PlatformService): Promise<void> {
+    async pullCloudSettingsToLocal (config: ConfigService, platform: PlatformService): Promise<SyncResult> {
         const savedConfigs = this.readConfigFile(platform)
-        if (!savedConfigs || !this.adapterHandler[savedConfigs.adapter]) {
-            PluginToast.error(CloudSyncLang.trans('sync.error_invalid_setting_2'))
-            return
+        if (!savedConfigs || savedConfigs.adapter !== CloudSyncSettingsData.values.WEBDAV) {
+            return { result: false, message: CloudSyncLang.trans('sync.error_invalid_setting_2') }
         }
 
         const logger = new Logger(platform)
-        await SyncLock.runExclusive('syncLocalSettingsToCloud', async () => {
-            const pushed = await this.adapterHandler[savedConfigs.adapter].syncLocalSettingsToCloud(platform)
-            const ok = typeof pushed === 'boolean' ? pushed : !!pushed?.result
-            if (ok) {
-                // Both sides now hold this content, so record it as the baseline
-                // to stop the next cycle from treating the upload as a change.
-                SyncState.record(platform, resolveBaselineKey(savedConfigs), getLocalConfigHash(platform))
+        return SyncLock.runExclusive('pullCloudSettingsToLocal', async () => {
+            try {
+                return await WebDav.pullCloudSettingsToLocal(config, platform)
+            } catch (err) {
+                logger.log('Manual pull failed: ' + err.toString(), 'error')
+                return { result: false, message: err?.message || err.toString() }
             }
-            return null
-        }, null).catch((err) => {
-            logger.log('Forced upload failed: ' + err.toString(), 'error')
-            PluginToast.error(err.toString())
-        })
+        }, { result: false, message: 'A sync operation is already in progress.' })
     }
 
     /**
      * Read and decrypt the stored plugin settings file.
-     *
-     * @param isRaw When `true` returns the decrypted string instead of a parsed
-     *  object.
-     * @returns The parsed {@link StoredSettings}, the raw string, or `null`
-     *  when the file is missing or cannot be decrypted.
      */
     readConfigFile (platform: PlatformService, isRaw = false): any {
         let data = null
@@ -229,10 +143,6 @@ export class SettingsHelperClass {
 
     /**
      * Read the local Tabby `config.yaml`.
-     *
-     * @param isRaw When `true` returns the file content as a string.
-     * @param isEncrypt When `true` (and `isRaw` is set) returns the encrypted,
-     *  header-prefixed content ready to upload to the cloud.
      */
     readTabbyConfigFile (platform: PlatformService, isRaw = false, isEncrypt = false): any {
         let data = null
@@ -253,7 +163,7 @@ export class SettingsHelperClass {
 
     /**
      * Create a `.backup` copy of the local Tabby config before it is
-     * overwritten by a cloud pull.
+     * overwritten by a WebDAV pull.
      */
     async backupTabbyConfigFile (platform: PlatformService): Promise<boolean> {
         const filePath = path.dirname(platform.getConfigPath()) + CloudSyncSettingsData.tabbySettingsFilename
@@ -273,26 +183,10 @@ export class SettingsHelperClass {
     /**
      * Overwrite the local Tabby `config.yaml` with plain (already decrypted)
      * YAML content.
-     *
-     * Used before handing the same content to `ConfigService.writeRaw`, which
-     * kicks off a `save()` and a `load()` concurrently without awaiting either.
-     * If the `load()` wins the race it reads the *old* file and reverts Tabby's
-     * in-memory store, silently undoing the pull. Writing the file first makes
-     * both orderings produce the same result.
      */
     async writeTabbyConfigFile (platform: PlatformService, content: string): Promise<boolean> {
         const filePath = path.dirname(platform.getConfigPath()) + CloudSyncSettingsData.tabbySettingsFilename
         return this.writeFileAsync(filePath, content)
-    }
-
-    /**
-     * Save the cloud version of the config next to the local one when both sides
-     * changed, so a conflict never destroys data.
-     *
-     * @returns The path written, or `null` when the write failed.
-     */
-    async writeConflictSnapshot (platform: PlatformService, content: string): Promise<string> {
-        return this.writeSnapshot(platform, content, 'conflict')
     }
 
     /**
@@ -351,15 +245,13 @@ export class SettingsHelperClass {
             try {
                 fs.unlinkSync(oldSnapshot)
             } catch (e) {
-                // Best-effort cleanup; a retained snapshot is safer than a failed sync.
+                // Best-effort cleanup; a retained snapshot is safer than a failed pull.
             }
         }
     }
 
     /**
-     * Patch one or more fields of the stored settings file and persist it,
-     * surfacing a success/error toast. Shared by the interval and toggle
-     * setters.
+     * Patch one or more fields of the stored settings file and persist it.
      */
     private async updateSavedConfig (patch: Partial<StoredSettings>, platform: PlatformService, successMessage: string): Promise<boolean> {
         const filePath = this.getStoredSettingsPath(platform)
@@ -382,16 +274,6 @@ export class SettingsHelperClass {
             PluginToast.error(CloudSyncLang.trans('sync.error_save_setting'))
         }
         return status
-    }
-
-    /** Persist the auto-sync interval (in seconds). */
-    async saveIntervalSync (value: number, platform: PlatformService): Promise<boolean> {
-        return this.updateSavedConfig({ interval_insync: value }, platform, CloudSyncLang.trans('sync.setting_changes_saved'))
-    }
-
-    /** Enable or disable the auto-sync feature. */
-    async toggleEnabledPlugin (value: boolean, platform: PlatformService): Promise<boolean> {
-        return this.updateSavedConfig({ enabled: value }, platform, CloudSyncLang.trans(value ? 'sync.sync_enabled' : 'sync.sync_disabled'))
     }
 
     /** Show or hide the syncing loader indicator. */
@@ -441,9 +323,6 @@ export class SettingsHelperClass {
         if (fs.existsSync(filePath)) {
             try {
                 fs.unlinkSync(filePath)
-                // The baseline describes a provider that is no longer configured,
-                // so drop it too; otherwise a re-configured provider would
-                // inherit a stale "last synced" hash.
                 SyncState.clear(platform)
                 return true
             } catch (e) {
@@ -490,53 +369,11 @@ export class SettingsHelperClass {
         return !!content && this.verifyServerConfigIsValid(content) && isV2Payload(this.getEncryptedPayload(content))
     }
 
-    /** Return whether the current keychain secret can decrypt this config. */
-    canDecryptConfig (content: string): boolean {
-        try {
-            return this.doDescryption(content).length > 0
-        } catch (_) {
-            return false
-        }
-    }
-
-    /** Verify a candidate secret without storing it or modifying local configuration. */
-    verifyCustomEncryptionSecret (content: string, secret: string): boolean {
-        if (!secret || !this.isV2EncryptedConfig(content)) {
-            return false
-        }
-
-        try {
-            return decryptPayload(this.getEncryptedPayload(content), secret).length > 0
-        } catch (_) {
-            return false
-        }
-    }
-
-    /** Verify and persist the secret needed to unlock an existing remote V2 config. */
-    async unlockCustomEncryptionSecret (platform: PlatformService, content: string, secret: string): Promise<boolean> {
-        if (!this.verifyCustomEncryptionSecret(content, secret)) {
-            throw new Error(CloudSyncLang.trans('dropbox.encryption_secret_invalid'))
-        }
-
-        return this.setCustomEncryptionSecret(platform, secret)
-    }
-
     /** Check whether a downloaded config was produced by this plugin. */
     verifyServerConfigIsValid (configRawData: string): boolean {
         return !!configRawData && configRawData.includes(CloudSyncLang.trans('common.verifyConfigString'))
     }
 
-    /** Clear the persisted `lastErrorMessage` for the given adapter config. */
-    // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-    clearLastErrorMessage (platform: PlatformService, adapter: string, params: any): void {
-        params.lastErrorMessage = ''
-        this.saveSettingsToFile(platform, adapter, params)
-    }
-
-    /**
-     * Fetch remote plugin settings (currently the Dropbox API credentials) on
-     * startup and merge them into the in-memory form data.
-     */
     async loadEncryptionSecret (): Promise<void> {
         await SettingsSecret.load()
     }
@@ -582,7 +419,6 @@ export class SettingsHelperClass {
     async clearCustomEncryptionSecret (): Promise<boolean> {
         return SettingsSecret.clear()
     }
-
 }
 
 export default new SettingsHelperClass()

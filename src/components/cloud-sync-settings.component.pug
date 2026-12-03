@@ -12,11 +12,6 @@ h3([textContent]='translate.trans("settings.title")')
         i.fab.fa-fw.fa-apple.mr-1
         i.fab.fa-fw.fa-linux
 
-.alert.alert-warning(*ngIf='isUpdateAvailable')
-    p.mb-0
-        i.fas.fa-exclamation-triangle.mr-1
-        span([textContent]='updateAvailableMessage')
-
 .row
     .col-md-12
         ul.nav-tabs(ngbNav, #nav='ngbNav')
@@ -25,31 +20,6 @@ h3([textContent]='translate.trans("settings.title")')
                 ng-template(ngbNavContent)
                     .row.pb-1.has-border-top.mt-3
                         .col-md-12.general-settings
-                            .form-line
-                                .header
-                                    .title
-                                        i.fas.fa-fw.fa-cog.mr-2
-                                        span([textContent]='translate.trans("settings.service_label")')
-                                    .description([textContent]='translate.trans("settings.service_hint")')
-
-                                select.form-control(
-                                    [(ngModel)]='selectedProvider',
-                                    (ngModelChange)='onProviderChanged($event)',
-                                )
-                                    option(*ngFor='let item of serviceProviders', [ngValue]='item.value') {{item.name}}
-
-                            .form-line
-                                .header
-                                    .title
-                                        i.fas.fa-fw.fa-check-circle.mr-2
-                                        span([textContent]='translate.trans("settings.sync_enabled_label")')
-                                    .description([textContent]='translate.trans("settings.sync_enabled_hint")')
-                                toggle.general-settings-toggle(
-                                    [(ngModel)]='syncEnabled',
-                                    [disabled]='storedSettingsData === null',
-                                    (ngModelChange)='toggleEnableSync()',
-                                )
-
                             .form-line
                                 .header
                                     .title
@@ -62,59 +32,11 @@ h3([textContent]='translate.trans("settings.title")')
                                     (ngModelChange)='toggleEnableShowLoader()',
                                 )
 
-                            .form-line
-                                .header
-                                    .title
-                                        i.fas.fa-fw.fa-refresh.mr-2
-                                        span([textContent]='translate.trans("settings.interval_label")')
-                                    .description([textContent]='translate.trans("settings.interval_hint")')
-                                input.form-control(
-                                    type='number',
-                                    [(ngModel)]='intervalSync',
-                                    [disabled]='storedSettingsData === null',
-                                    (ngModelChange)='onIntervalSyncChanged()',
-                                )
-
                     .row
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.BUILT_IN')
-                            builtin-settings
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.S3')
-                            amazon-settings(
-                                [provider]='serviceProviderValues.S3'
+                        .col-md-12.has-border-top.pt-3
+                            webdav-settings(
+                                (settingsChanged)='refreshState()',
                             )
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.WASABI')
-                            amazon-settings(
-                                [provider]='serviceProviderValues.WASABI'
-                            )
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.DIGITAL_OCEAN')
-                            amazon-settings(
-                                [provider]='serviceProviderValues.DIGITAL_OCEAN'
-                            )
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.BLACKBLAZE')
-                            amazon-settings(
-                                [provider]='serviceProviderValues.BLACKBLAZE'
-                            )
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.S3_COMPATIBLE')
-                            amazon-settings(
-                                [provider]='serviceProviderValues.S3_COMPATIBLE'
-                            )
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.WEBDAV')
-                            webdav-settings
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.FTP')
-                            ftp-settings
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.GIST')
-                            gist-settings
-
-                        .col-md-12.has-border-top.pt-3(*ngIf='selectedProvider === serviceProviderValues.DROPBOX')
-                            dropbox-settings
 
                         cloud-sync-about
 
@@ -220,13 +142,13 @@ h3([textContent]='translate.trans("settings.title")')
                                     .title
                                         i.fas.fa-fw.fa-history.mr-2
                                         span Configuration recovery
-                                    .description Restore a previous local configuration snapshot before a sync change is applied.
+                                    .description Restore a previous local configuration snapshot before a pull change is applied.
                                 .text-muted(*ngIf='!recoverySnapshots.length') No local recovery snapshots yet.
                                 .table-responsive(*ngIf='recoverySnapshots.length')
                                     table.table.table-sm
                                         tbody
                                             tr(*ngFor='let snapshot of recoverySnapshots')
-                                                td {{snapshot.split('/').pop()}}
+                                                td {{getSnapshotLabel(snapshot)}}
                                                 td.text-right
                                                     button.btn.btn-secondary.btn-sm(
                                                         type='button',
@@ -244,10 +166,5 @@ h3([textContent]='translate.trans("settings.title")')
                 a(ngbNavLink, [textContent]='translate.trans("tabs.change_logs")')
                 ng-template(ngbNavContent)
                     change-logs-cloud-sync
-
-            li(ngbNavItem)
-                a(ngbNavLink, [textContent]='translate.trans("tabs.check_for_update")')
-                ng-template(ngbNavContent)
-                    check-for-updates-cloud-sync
 
 div([ngbNavOutlet]='nav')

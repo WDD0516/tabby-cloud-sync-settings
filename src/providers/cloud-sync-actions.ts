@@ -2,10 +2,11 @@ import { Injectable } from '@angular/core'
 import { AppService, ConfigService, PlatformService } from 'terminus-core'
 import PluginToast from '../services/toast'
 import CloudSyncLang from '../data/lang'
+import CloudSyncSettingsData from '../data/setting-items'
 import SettingsHelper from '../utils/settings-helper'
 import SyncLock from '../utils/sync-lock'
 
-export type CloudSyncStatus = 'unconfigured' | 'disabled' | 'ready' | 'syncing' | 'conflict'
+export type CloudSyncStatus = 'unconfigured' | 'ready' | 'syncing' | 'conflict'
 
 @Injectable()
 export class CloudSyncActions {
@@ -29,54 +30,114 @@ export class CloudSyncActions {
         }
 
         const settings = SettingsHelper.readConfigFile(this.platform)
-        if (!settings) {
+        if (!settings || settings.adapter !== CloudSyncSettingsData.values.WEBDAV) {
             return 'unconfigured'
         }
-        return settings.enabled ? 'ready' : 'disabled'
+        return 'ready'
     }
 
     private refuseWhenTabbySyncIsActive (): boolean {
         if (!this.isTabbySyncActive) {
             return false
         }
-        PluginToast.warning('Tabby Sync is enabled. Disable it before using Cloud Sync Settings to avoid configuration conflicts.')
+        PluginToast.warning('Tabby Sync is enabled. Disable it before using WebDAV Sync to avoid configuration conflicts.')
         return true
     }
 
-    async syncNow (): Promise<void> {
-        if (this.refuseWhenTabbySyncIsActive()) {
-            return
-        }
-        if (SyncLock.isLocked) {
-            PluginToast.warning(`Sync is already in progress (${SyncLock.currentOwner}).`)
-            return
-        }
-
-        const result = await SettingsHelper.syncWithCloud(this.config, this.platform)
-        if (result?.result) {
-            PluginToast.success(CloudSyncLang.trans('sync.sync_success'))
-        } else {
-            PluginToast.error(result?.message || CloudSyncLang.trans('sync.sync_error'))
+    private showLoaderIndicator (enabled: boolean): void {
+        if (enabled && typeof document !== 'undefined') {
+            document.querySelector('.tabby-sync-loading')?.classList.add('active')
         }
     }
 
-    async uploadLocalSettings (): Promise<void> {
-        if (this.refuseWhenTabbySyncIsActive()) {
-            return
-        }
-        if (SyncLock.isLocked) {
-            PluginToast.warning(`Sync is already in progress (${SyncLock.currentOwner}).`)
-            return
-        }
-
-        await SettingsHelper.syncLocalSettingsToCloud(this.platform)
-        if (!SyncLock.isLocked) {
-            PluginToast.success('Local settings uploaded to the cloud.')
+    private hideLoaderIndicator (): void {
+        if (typeof document !== 'undefined') {
+            document.querySelector('.tabby-sync-loading')?.classList.remove('active')
         }
     }
 
-    async downloadCloudSettings (): Promise<void> {
-        await this.syncNow()
+    async pushToCloud (): Promise<boolean> {
+        if (this.refuseWhenTabbySyncIsActive()) {
+            return false
+        }
+        if (SyncLock.isLocked) {
+            PluginToast.warning(`Sync operation is already in progress (${SyncLock.currentOwner}).`)
+            return false
+        }
+
+        const savedConfigs = SettingsHelper.readConfigFile(this.platform)
+        if (!savedConfigs || savedConfigs.adapter !== CloudSyncSettingsData.values.WEBDAV) {
+            PluginToast.error(CloudSyncLang.trans('sync.need_to_save_config'))
+            return false
+        }
+
+        const confirmation = await this.platform.showMessageBox({
+            type: 'warning',
+            message: CloudSyncLang.trans('sync.push_confirm'),
+            buttons: [
+                CloudSyncLang.trans('buttons.cancel'),
+                CloudSyncLang.trans('buttons.push_to_cloud'),
+            ],
+            defaultId: 0,
+        })
+        if (confirmation.response !== 1) {
+            return false
+        }
+
+        this.showLoaderIndicator(savedConfigs.showLoader !== false)
+        try {
+            const result = await SettingsHelper.pushLocalSettingsToCloud(this.platform)
+            if (result.result) {
+                PluginToast.success(CloudSyncLang.trans('sync.push_success'))
+                return true
+            }
+            PluginToast.error(result.message || CloudSyncLang.trans('sync.push_error'))
+            return false
+        } finally {
+            this.hideLoaderIndicator()
+        }
+    }
+
+    async pullFromCloud (): Promise<boolean> {
+        if (this.refuseWhenTabbySyncIsActive()) {
+            return false
+        }
+        if (SyncLock.isLocked) {
+            PluginToast.warning(`Sync operation is already in progress (${SyncLock.currentOwner}).`)
+            return false
+        }
+
+        const savedConfigs = SettingsHelper.readConfigFile(this.platform)
+        if (!savedConfigs || savedConfigs.adapter !== CloudSyncSettingsData.values.WEBDAV) {
+            PluginToast.error(CloudSyncLang.trans('sync.need_to_save_config'))
+            return false
+        }
+
+        const confirmation = await this.platform.showMessageBox({
+            type: 'warning',
+            message: CloudSyncLang.trans('sync.pull_confirm'),
+            buttons: [
+                CloudSyncLang.trans('buttons.cancel'),
+                CloudSyncLang.trans('buttons.pull_from_cloud'),
+            ],
+            defaultId: 0,
+        })
+        if (confirmation.response !== 1) {
+            return false
+        }
+
+        this.showLoaderIndicator(savedConfigs.showLoader !== false)
+        try {
+            const result = await SettingsHelper.pullCloudSettingsToLocal(this.config, this.platform)
+            if (result.result) {
+                PluginToast.success(CloudSyncLang.trans('sync.pull_success'))
+                return true
+            }
+            PluginToast.error(result.message || CloudSyncLang.trans('sync.pull_error'))
+            return false
+        } finally {
+            this.hideLoaderIndicator()
+        }
     }
 
     openSettings (): void {
@@ -95,7 +156,7 @@ export class CloudSyncActions {
                 })
             }
         } catch (err) {
-            PluginToast.error('Could not open Cloud Sync Settings.')
+            PluginToast.error('Could not open WebDAV Sync Settings.')
         }
     }
 }

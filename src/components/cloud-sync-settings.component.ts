@@ -1,14 +1,10 @@
-import { compare as semverCompare, valid as semverValid } from 'semver'
 import { Component, HostBinding, OnInit } from '@angular/core'
 import { ConfigService, PlatformService, BaseComponent } from 'terminus-core'
 import CloudSyncSettingsData from '../data/setting-items'
 import Lang from '../data/lang'
 import SettingsHelper from '../utils/settings-helper'
-import axios from 'axios'
-import { version } from '../../package.json'
 import devConstants from '../services/dev-constants'
 import PluginToast from '../services/toast'
-import Logger from '../utils/Logger'
 
 /** @hidden */
 @Component({
@@ -17,22 +13,11 @@ import Logger from '../utils/Logger'
 })
 
 export class CloudSyncSettingsComponent extends BaseComponent implements OnInit {
-    lastVersion = ''
     translate = Lang
-    isUpdateAvailable = false
-    updateAvailableMessage = ''
     isDebug = devConstants.ENABLE_DEBUG
 
-    serviceProviderValues = CloudSyncSettingsData.values
-    serviceProviders = CloudSyncSettingsData.serviceProvidersList
-    selectedProvider = ''
-
-
-    syncEnabled = false
     isShowSyncLoader = true
-    intervalSync = CloudSyncSettingsData.defaultSyncInterval
     storedSettingsData = null
-    form = CloudSyncSettingsData.formData
     hasCustomEncryptionSecret = false
     encryptionSecretLoaded = false
     encryptionSecret = ''
@@ -44,61 +29,32 @@ export class CloudSyncSettingsComponent extends BaseComponent implements OnInit 
     @HostBinding('class.content-box') true
     constructor (
         public config: ConfigService,
-        private platform: PlatformService
+        private platform: PlatformService,
     ) {
         super()
     }
 
     async ngOnInit (): Promise<void> {
-        this.checkForNewVersion().catch(() => { /* offline or API unreachable — ignore */ })
         await SettingsHelper.loadEncryptionSecret()
-        this.hasCustomEncryptionSecret = SettingsHelper.hasCustomEncryptionSecret()
+        this.refreshState()
         this.encryptionSecretLoaded = true
+    }
+
+    refreshState (): void {
+        this.hasCustomEncryptionSecret = SettingsHelper.hasCustomEncryptionSecret()
         this.recoverySnapshots = SettingsHelper.listSnapshots(this.platform, 'snapshot')
-        this.storedSettingsData = SettingsHelper.readConfigFile(this.platform)
-        if (this.storedSettingsData) {
-            this.selectedProvider = this.storedSettingsData.adapter
-            this.syncEnabled = this.storedSettingsData.enabled
-            this.isShowSyncLoader = !!this.storedSettingsData?.showLoader
-            this.intervalSync = this.storedSettingsData?.interval_insync || CloudSyncSettingsData.defaultSyncInterval
+        const stored = SettingsHelper.readConfigFile(this.platform)
+        if (stored && stored.adapter === CloudSyncSettingsData.values.WEBDAV) {
+            this.storedSettingsData = stored
+            this.isShowSyncLoader = stored.showLoader !== false
         } else {
-            this.selectedProvider = this.serviceProviderValues.S3
+            this.storedSettingsData = null
+            this.isShowSyncLoader = true
         }
     }
 
-    /** Logs provider selection and safe Dropbox build diagnostics without exposing credentials. */
-    onProviderChanged (provider: string): void {
-        const dropboxForm = this.form[this.serviceProviderValues.DROPBOX]
-        const appKey = typeof dropboxForm?.apiKey === 'string' ? dropboxForm.apiKey.trim() : ''
-
-        new Logger(this.platform).log({
-            event: 'cloud-sync-provider-selected',
-            provider,
-            pluginVersion: version,
-            buildId: process.env.TABBY_CLOUD_SYNC_BUILD_ID || 'unknown',
-            dropboxAppKeyPresent: appKey.length > 0,
-            dropboxAppKeyLength: appKey.length,
-        })
-    }
-
-    /**
-     * Queries the npm registry for the latest published version and flags an update
-     * as available when the installed version is older (semver comparison).
-     */
-    async checkForNewVersion (): Promise<void> {
-        const response = await axios.get(CloudSyncSettingsData.external_urls.checkForUpdateUrl, {
-            timeout: 30000,
-        })
-        const latestVersion = response.data?.['dist-tags']?.latest
-        if (typeof latestVersion !== 'string' || !semverValid(latestVersion)) {
-            throw new Error('npm registry returned an invalid latest version')
-        }
-
-        if (semverCompare(version, latestVersion) === -1) {
-            this.isUpdateAvailable = true
-            this.lastVersion = latestVersion
-            this.updateAvailableMessage = Lang.trans('alerts.update_available', { version: latestVersion })
-        }
+    getSnapshotLabel (snapshotPath: string): string {
+        return (snapshotPath || '').split(/[\\/]/).pop() || snapshotPath
     }
 
     async restoreRecoverySnapshot (snapshotPath: string): Promise<void> {
@@ -143,22 +99,8 @@ export class CloudSyncSettingsComponent extends BaseComponent implements OnInit 
         }
     }
 
-    /** Persists the enabled/disabled state of the sync plugin. */
-    async toggleEnableSync(): Promise<void> {
-        await SettingsHelper.toggleEnabledPlugin(this.syncEnabled, this.platform)
-    }
-
     /** Persists whether the sync loader indicator should be shown. */
-    async toggleEnableShowLoader(): Promise<void> {
+    async toggleEnableShowLoader (): Promise<void> {
         await SettingsHelper.toggleEnabledShowLoader(this.isShowSyncLoader, this.platform)
-    }
-
-    /** Saves the sync interval and requests an app restart when it changed successfully. */
-    onIntervalSyncChanged (): void {
-        SettingsHelper.saveIntervalSync(this.intervalSync, this.platform).then((result) => {
-            if (result) {
-                this.config.requestRestart()
-            }
-        })
     }
 }
